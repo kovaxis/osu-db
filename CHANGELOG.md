@@ -4,7 +4,8 @@
 - The online score id of a replay is read and written as 8 bytes from version `20140721` on, as 4
     bytes from version `20121008` on, and not at all before that, as osu! stores it. Older `.osr`
     files and `scores.db` files with older scores now parse instead of failing or misreading the
-    scores that follow.
+    scores that follow. Writing an online score id that the replay version cannot represent now
+    returns `InvalidInput`.
 - Added `Replay::target_practice_accuracy`, read and written when the "Target Practice" mod is
     enabled, so `scores.db` files with such scores stay aligned. This new field is a breaking change
     for code that builds a `Replay` with struct literal syntax.

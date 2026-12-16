@@ -162,10 +162,34 @@ mod tests {
     }
 
     #[test]
+    fn online_ids_that_do_not_fit_the_version_are_rejected() {
+        let bytes = list(&[score(20140721, 0, &0u64.to_le_bytes(), None)]);
+        let mut list = ScoreList::from_bytes(&bytes).unwrap();
+        for (version, id) in [
+            (20121007, 1),
+            (20121008, 1 << 32),
+            (20140720, (1 << 32) + 1),
+        ] {
+            let replay = &mut list.beatmaps[0].scores[0];
+            replay.version = version;
+            replay.online_score_id = id;
+
+            let mut written = Vec::new();
+            let err = replay.to_writer(&mut written, None).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(written.is_empty());
+            let err = list.to_writer(std::io::sink()).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
     fn scores_are_written_back_byte_for_byte() {
         let bytes = list(&[
-            score(20110101, 0, &[], None),
-            score(20130101, 0, &123_456u32.to_le_bytes(), None),
+            score(20121007, 0, &[], None),
+            score(20121008, 0, &u32::MAX.to_le_bytes(), None),
+            score(20140720, 0, &123_456u32.to_le_bytes(), None),
+            score(20140721, 0, &u64::MAX.to_le_bytes(), None),
             score(20150101, TARGET_PRACTICE, &7u64.to_le_bytes(), Some(0.98)),
         ]);
         let mut written = Vec::new();

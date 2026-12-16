@@ -1,6 +1,7 @@
 //! Parsing for replay and score files, which are very similar.
 
 use crate::{prelude::*, Mod};
+use std::convert::TryFrom;
 
 /// The LZMA compression level (a number between 0 and 9) used to write replay data when it is
 /// not otherwise specified.
@@ -180,6 +181,21 @@ pub(crate) fn replay(bytes: &[u8], standalone: bool) -> Result<(&[u8], Replay), 
     Ok((rem, replay))
 }
 writer!(Replay [this,out,compress_data: Option<u32>] {
+    let short_id = if this.version >= LONG_SCORE_ID_VERSION {
+        None
+    } else if this.version >= INT_SCORE_ID_VERSION {
+        Some(u32::try_from(this.online_score_id).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "online score id exceeds 32 bits")
+        })?)
+    } else if this.online_score_id != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "this replay version cannot store an online score id",
+        ));
+    } else {
+        None
+    };
+
     this.mode.raw().wr(out)?;
     this.version.wr(out)?;
     this.beatmap_hash.wr(out)?;
@@ -209,8 +225,8 @@ writer!(Replay [this,out,compress_data: Option<u32>] {
     }
     if this.version >= LONG_SCORE_ID_VERSION {
         this.online_score_id.wr(out)?;
-    } else if this.version >= INT_SCORE_ID_VERSION {
-        (this.online_score_id as u32).wr(out)?;
+    } else if let Some(id) = short_id {
+        id.wr(out)?;
     }
     if this.mods.contains(Mod::TargetPractice) {
         this.target_practice_accuracy.unwrap_or(0.0).wr(out)?;

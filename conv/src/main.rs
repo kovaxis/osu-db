@@ -548,6 +548,7 @@ fn merge(merge_op: MergeOp, inputs: impl IntoIterator<Item = InMemory>) -> Resul
                     replay_data,
                     raw_replay_data: _,
                     online_score_id,
+                    target_practice_accuracy,
                 } = &replay.0;
                 fn s(s: &Option<String>, normalize: bool) -> Option<&str> {
                     if normalize && s.is_none() {
@@ -578,6 +579,15 @@ fn merge(merge_op: MergeOp, inputs: impl IntoIterator<Item = InMemory>) -> Resul
                     timestamp,
                     ActionsEq(replay_data),
                     online_score_id,
+                    target_practice_accuracy.map(|value| {
+                        if value.is_nan() {
+                            f64::NAN.to_bits()
+                        } else if value == 0.0 {
+                            0
+                        } else {
+                            value.to_bits()
+                        }
+                    }),
                 )
             };
             impl Hash for ReplayWrapper {
@@ -1018,5 +1028,53 @@ pub fn main() {
     match run() {
         Ok(()) => {}
         Err(err) => println!("fatal error: {:#}", err),
+    }
+}
+
+#[test]
+fn merging_scores_preserves_distinct_target_practice_accuracies() {
+    let scores = |accuracy| {
+        let replay = Replay {
+            mode: osu_db::Mode::Standard,
+            version: 20210101,
+            beatmap_hash: Some("map".into()),
+            player_name: Some("Player".into()),
+            replay_hash: None,
+            count_300: 1,
+            count_100: 0,
+            count_50: 0,
+            count_geki: 0,
+            count_katsu: 0,
+            count_miss: 0,
+            score: 300,
+            max_combo: 1,
+            perfect_combo: true,
+            mods: osu_db::ModSet::empty().with(osu_db::Mod::TargetPractice),
+            life_graph: None,
+            timestamp: std::time::UNIX_EPOCH.into(),
+            replay_data: None,
+            raw_replay_data: None,
+            online_score_id: 0,
+            target_practice_accuracy: Some(accuracy),
+        };
+        InMemory::Scores(ScoreList {
+            version: replay.version,
+            beatmaps: vec![BeatmapScores {
+                hash: replay.beatmap_hash.clone(),
+                scores: vec![replay],
+            }],
+        })
+    };
+    let inputs = vec![scores(0.75), scores(0.5), scores(0.75)];
+    let merged = match merge(MergeOp::Or, inputs).unwrap() {
+        InMemory::Scores(list) => list,
+        _ => unreachable!(),
+    };
+    let replays = &merged.beatmaps[0].scores;
+    assert_eq!(replays.len(), 2);
+    for accuracy in [0.5, 0.75] {
+        assert!(replays
+            .iter()
+            .any(|r| r.target_practice_accuracy == Some(accuracy)));
     }
 }

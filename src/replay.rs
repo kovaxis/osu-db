@@ -1,10 +1,18 @@
 //! Parsing for replay and score files, which are very similar.
 
-use crate::prelude::*;
+use crate::{prelude::*, Mod};
+use std::convert::TryFrom;
 
 /// The LZMA compression level (a number between 0 and 9) used to write replay data when it is
 /// not otherwise specified.
 const DEFAULT_COMPRESSION_LEVEL: u32 = 5;
+
+/// Replays from this version on store the online score id as 8 bytes.
+const LONG_SCORE_ID_VERSION: u32 = 20140721;
+
+/// Replays from this version on, and before `LONG_SCORE_ID_VERSION`, store it as 4 bytes.
+/// Older replays have no online score id at all.
+const INT_SCORE_ID_VERSION: u32 = 20121008;
 
 /// An osu! replay.
 /// The replay might come from a large `ScoreList` score database, or from an individual standalone
@@ -65,7 +73,12 @@ pub struct Replay {
     pub raw_replay_data: Option<Vec<u8>>,
     /// Online score id.
     /// Only has a useful value on replays embedded in a `ScoreList`.
+    /// Stored as 8 bytes from version 20140721 on, as 4 bytes from version 20121008 on, and not
+    /// at all before that, in which case it reads as 0.
     pub online_score_id: u64,
+    /// Total accuracy of all hits, stored only when Target Practice is enabled.
+    /// Divide it by the number of targets in the map to get the accuracy shown in-game.
+    pub target_practice_accuracy: Option<f64>,
 }
 impl Replay {
     /// Parse a replay from its raw bytes.
@@ -128,7 +141,18 @@ pub(crate) fn replay(bytes: &[u8], standalone: bool) -> Result<(&[u8], Replay), 
     };
 
     let replay_data = parse_replay_data(raw_replay_data)?;
-    let (rem, online_score_id) = long(rem)?;
+    let (rem, online_score_id) = if version >= LONG_SCORE_ID_VERSION {
+        long(rem)?
+    } else if version >= INT_SCORE_ID_VERSION {
+        map(int, u64::from)(rem)?
+    } else {
+        (rem, 0)
+    };
+    let (rem, target_practice_accuracy) = if mods.contains(Mod::TargetPractice) {
+        map(double, Some)(rem)?
+    } else {
+        (rem, None)
+    };
 
     let replay = Replay {
         mode,
@@ -151,11 +175,27 @@ pub(crate) fn replay(bytes: &[u8], standalone: bool) -> Result<(&[u8], Replay), 
         replay_data,
         raw_replay_data: raw_replay_data.map(ToOwned::to_owned),
         online_score_id,
+        target_practice_accuracy,
     };
 
     Ok((rem, replay))
 }
 writer!(Replay [this,out,compress_data: Option<u32>] {
+    let short_id = if this.version >= LONG_SCORE_ID_VERSION {
+        None
+    } else if this.version >= INT_SCORE_ID_VERSION {
+        Some(u32::try_from(this.online_score_id).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "online score id exceeds 32 bits")
+        })?)
+    } else if this.online_score_id != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "this replay version cannot store an online score id",
+        ));
+    } else {
+        None
+    };
+
     this.mode.raw().wr(out)?;
     this.version.wr(out)?;
     this.beatmap_hash.wr(out)?;
@@ -183,7 +223,14 @@ writer!(Replay [this,out,compress_data: Option<u32>] {
     }else{
         0xffffffff_u32.wr(out)?;
     }
-    this.online_score_id.wr(out)?;
+    if this.version >= LONG_SCORE_ID_VERSION {
+        this.online_score_id.wr(out)?;
+    } else if let Some(id) = short_id {
+        id.wr(out)?;
+    }
+    if this.mods.contains(Mod::TargetPractice) {
+        this.target_practice_accuracy.unwrap_or(0.0).wr(out)?;
+    }
 });
 
 /// Represents a single action within a replay.
